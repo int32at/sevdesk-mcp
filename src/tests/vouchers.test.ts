@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto'
 import { describe, it, expect } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { server } from './mocks/node.js'
@@ -6,7 +7,10 @@ import {
   listVouchers,
   getVoucher,
   uploadVoucherFile,
+  uploadVoucherFileFromUrl,
+  uploadVoucherFileFromGmail,
   createVoucher,
+  createVoucherWithAttachments,
   updateVoucher,
   deleteVoucher,
   bookVoucherPayment,
@@ -23,6 +27,7 @@ import {
   formatVoucherPaymentResult,
   formatEnshrineResult,
   formatUploadResult,
+  formatVoucherWithAttachmentsResult,
   formatVoucherPosition,
   formatVoucherPositionsList,
   formatVoucherPositionResult,
@@ -30,11 +35,39 @@ import {
 } from '../tools/vouchers.js'
 
 const BASE = 'https://my.sevdesk.de/api/v1'
+const PDF_BYTES = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n')
 
 const baseVoucherParams = {
   voucherDate: '2024-01-15',
   creditDebit: 'D',
   positions: [{ sum: 100, taxRate: 19, accountingTypeId: 50 }],
+}
+
+async function withEnv<T>(
+  env: Record<string, string | undefined>,
+  run: () => Promise<T>
+): Promise<T> {
+  const previous: Record<string, string | undefined> = {}
+  for (const key of Object.keys(env)) {
+    previous[key] = process.env[key]
+    if (env[key] === undefined) {
+      delete process.env[key]
+    } else {
+      process.env[key] = env[key]
+    }
+  }
+
+  try {
+    return await run()
+  } finally {
+    for (const key of Object.keys(env)) {
+      if (previous[key] === undefined) {
+        delete process.env[key]
+      } else {
+        process.env[key] = previous[key]
+      }
+    }
+  }
 }
 
 describe('listVouchers', () => {
@@ -123,11 +156,115 @@ describe('uploadVoucherFile', () => {
       )
     )
     const result = await uploadVoucherFile({
-      fileContent: Buffer.from('test').toString('base64'),
+      fileContent: PDF_BYTES.toString('base64'),
       fileName: 'receipt.pdf',
     })
     expect(result.filename).toBe('receipt.pdf')
     expect(result.pages).toBe(2)
+    expect(result.sha256).toMatch(/^[a-f0-9]{64}$/)
+  })
+
+  it('rejects unsupported attachment bytes', async () => {
+    await expect(uploadVoucherFile({
+      fileContent: Buffer.from('plain text').toString('base64'),
+      fileName: 'receipt.pdf',
+    })).rejects.toThrow(/UNSUPPORTED_MIME/)
+  })
+})
+
+describe('uploadVoucherFileFromUrl', () => {
+  it('fetches a PDF from an HTTPS URL and uploads it', async () => {
+    server.use(
+      http.get('https://example.com/invoice.pdf', () =>
+        new HttpResponse(PDF_BYTES, {
+          headers: {
+            'content-type': 'application/pdf',
+            'content-length': String(PDF_BYTES.length),
+          },
+        })
+      ),
+      http.post(`${BASE}/Voucher/Factory/uploadTempFile`, () =>
+        HttpResponse.json({ objects: { filename: 'invoice.pdf', pages: 1, mimeType: 'application/pdf' } })
+      )
+    )
+
+    const result = await uploadVoucherFileFromUrl({
+      sourceUrl: 'https://example.com/invoice.pdf',
+      expectedMimeType: 'application/pdf',
+      expectedSize: PDF_BYTES.length,
+    })
+
+    expect(result.filename).toBe('invoice.pdf')
+    expect(result.originalFileName).toBe('invoice.pdf')
+    expect(result.size).toBe(PDF_BYTES.length)
+  })
+
+  it('rejects non-HTTPS URLs', async () => {
+    await expect(uploadVoucherFileFromUrl({
+      sourceUrl: 'http://example.com/invoice.pdf',
+    })).rejects.toThrow(/URL_FETCH_FAILED/)
+  })
+
+  it('blocks loopback URLs', async () => {
+    await expect(uploadVoucherFileFromUrl({
+      sourceUrl: 'https://127.0.0.1/invoice.pdf',
+    })).rejects.toThrow(/URL_FETCH_FAILED/)
+  })
+})
+
+describe('uploadVoucherFileFromGmail', () => {
+  it('fetches a Gmail attachment with Workspace delegation and uploads it', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+
+    await withEnv({
+      GOOGLE_WORKSPACE_SUBJECT: 'admin@andreas-scharf.at',
+      GOOGLE_SERVICE_ACCOUNT_KEY_JSON: JSON.stringify({
+        client_email: 'svc@example.iam.gserviceaccount.com',
+        private_key: privateKeyPem,
+      }),
+    }, async () => {
+      server.use(
+        http.post('https://oauth2.googleapis.com/token', () =>
+          HttpResponse.json({ access_token: 'gmail-token', expires_in: 3600 })
+        ),
+        http.get('https://gmail.googleapis.com/gmail/v1/users/:user/messages/:messageId/attachments/:attachmentId', ({ params, request }) => {
+          expect(params.user).toBe('admin@andreas-scharf.at')
+          expect(params.messageId).toBe('msg-1')
+          expect(params.attachmentId).toBe('att-1')
+          expect(request.headers.get('authorization')).toBe('Bearer gmail-token')
+          return HttpResponse.json({ data: PDF_BYTES.toString('base64url'), size: PDF_BYTES.length })
+        }),
+        http.post(`${BASE}/Voucher/Factory/uploadTempFile`, () =>
+          HttpResponse.json({ objects: { filename: 'gmail-invoice.pdf', pages: 1, mimeType: 'application/pdf' } })
+        )
+      )
+
+      const result = await uploadVoucherFileFromGmail({
+        messageId: 'msg-1',
+        attachmentId: 'att-1',
+        fileName: 'gmail-invoice.pdf',
+        mimeType: 'application/pdf',
+        expectedSize: PDF_BYTES.length,
+      })
+
+      expect(result.filename).toBe('gmail-invoice.pdf')
+      expect(result.size).toBe(PDF_BYTES.length)
+    })
+  })
+
+  it('requires Gmail auth configuration', async () => {
+    await withEnv({
+      GOOGLE_WORKSPACE_SUBJECT: undefined,
+      GOOGLE_SERVICE_ACCOUNT_KEY_JSON: undefined,
+      GOOGLE_SERVICE_ACCOUNT_EMAIL: undefined,
+      GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: undefined,
+    }, async () => {
+      await expect(uploadVoucherFileFromGmail({
+        messageId: 'msg-1',
+        attachmentId: 'att-1',
+      })).rejects.toThrow(/GMAIL_AUTH_FAILED/)
+    })
   })
 })
 
@@ -264,6 +401,45 @@ describe('createVoucher', () => {
     expect(v.paymentDeadline).toBe('2024-02-15')
     expect(v.currency).toBe('USD')
     expect(v.voucherType).toBe('TA')
+  })
+})
+
+describe('createVoucherWithAttachments', () => {
+  it('uploads the source document and creates the voucher with returned filename', async () => {
+    let capturedBody: Record<string, unknown> = {}
+    server.use(
+      http.post(`${BASE}/Voucher/Factory/uploadTempFile`, () =>
+        HttpResponse.json({ objects: { filename: 'receipt-token.pdf', pages: 1, mimeType: 'application/pdf' } })
+      ),
+      http.post(`${BASE}/Voucher/Factory/saveVoucher`, async ({ request }) => {
+        capturedBody = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ objects: { voucher: makeVoucher() } })
+      })
+    )
+
+    const result = await createVoucherWithAttachments({
+      ...baseVoucherParams,
+      attachments: [{
+        source: 'base64',
+        fileContent: PDF_BYTES.toString('base64'),
+        fileName: 'receipt.pdf',
+        mimeType: 'application/pdf',
+      }],
+    })
+
+    expect(capturedBody.filename).toBe('receipt-token.pdf')
+    expect(result.voucher.id).toBeDefined()
+    expect(result.attachment.filename).toBe('receipt-token.pdf')
+  })
+
+  it('rejects multiple attachments until sevdesk multi-file support is verified', async () => {
+    await expect(createVoucherWithAttachments({
+      ...baseVoucherParams,
+      attachments: [
+        { source: 'base64', fileContent: PDF_BYTES.toString('base64'), fileName: 'a.pdf' },
+        { source: 'base64', fileContent: PDF_BYTES.toString('base64'), fileName: 'b.pdf' },
+      ],
+    })).rejects.toThrow(/exactly one attachment/)
   })
 })
 

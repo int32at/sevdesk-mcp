@@ -142,6 +142,8 @@ Create secrets:
 ```bash
 printf '%s' 'your-sevdesk-token' | gcloud secrets create sevdesk-api-token --data-file=-
 printf '%s' 'your-mcp-bearer-token' | gcloud secrets create sevdesk-mcp-auth-token --data-file=-
+# Optional, required only for upload_voucher_file_from_gmail:
+gcloud secrets create gmail-service-account-key --data-file=/path/to/google-service-account-key.json
 ```
 
 Build and push the image:
@@ -157,8 +159,8 @@ gcloud run deploy "$SERVICE" \
    --image "$IMAGE" \
    --region "$REGION" \
    --allow-unauthenticated \
-   --set-env-vars TRANSPORT=http,HOST=0.0.0.0,MCP_CORS_ORIGIN='*' \
-   --set-secrets SEVDESK_API_TOKEN=sevdesk-api-token:latest,MCP_AUTH_TOKEN=sevdesk-mcp-auth-token:latest
+   --set-env-vars TRANSPORT=http,HOST=0.0.0.0,MCP_CORS_ORIGIN='*',GOOGLE_WORKSPACE_SUBJECT=admin@andreas-scharf.at,GOOGLE_GMAIL_SCOPES=https://www.googleapis.com/auth/gmail.readonly \
+   --set-secrets SEVDESK_API_TOKEN=sevdesk-api-token:latest,MCP_AUTH_TOKEN=sevdesk-mcp-auth-token:latest,GOOGLE_SERVICE_ACCOUNT_KEY_JSON=gmail-service-account-key:latest
 ```
 
 Or deploy the checked-in Cloud Run service template:
@@ -181,7 +183,25 @@ After deployment, configure MCP clients with `https://<cloud-run-url>/mcp` and s
 | `SEVDESK_API_VERSION` | unset | Optional sevDesk `X-Version` header. |
 | `MCP_AUTH_TOKEN` | unset | Optional bearer token required by `/mcp` when configured. Set this for cloud deployments. |
 | `MCP_CORS_ORIGIN` | `*` | CORS origin returned by the HTTP transport. |
+| `VOUCHER_ATTACHMENT_MAX_BYTES` | `10485760` | Maximum accepted voucher attachment size for base64, URL, and Gmail uploads. |
+| `GOOGLE_WORKSPACE_SUBJECT` | unset | Google Workspace mailbox to impersonate for Gmail attachment uploads, for example `admin@andreas-scharf.at`. |
+| `GOOGLE_SERVICE_ACCOUNT_KEY_JSON` | unset | Service account key JSON for Google Workspace domain-wide delegation. Required for `upload_voucher_file_from_gmail` unless email/private-key variables are used. |
+| `GOOGLE_SERVICE_ACCOUNT_EMAIL` | unset | Alternative service account client email when not using `GOOGLE_SERVICE_ACCOUNT_KEY_JSON`. |
+| `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` | unset | Alternative service account private key when not using `GOOGLE_SERVICE_ACCOUNT_KEY_JSON`. Supports escaped `\n`. |
+| `GOOGLE_GMAIL_SCOPES` | `https://www.googleapis.com/auth/gmail.readonly` | OAuth scopes used for Gmail attachment downloads. |
 | `AUTO_CONFIRM` | `false` | Parsed for compatibility. It is not hosted access control. |
+
+## Voucher Attachments
+
+Voucher source documents can be attached in three ways:
+
+- `upload_voucher_file` uploads caller-provided base64 PDF/JPG/PNG bytes and returns a sevDesk `filename` token for `create_voucher`.
+- `upload_voucher_file_from_url` fetches a PDF/JPG/PNG from a public or signed HTTPS URL, validates it, uploads it to sevDesk, and returns the same `filename` token.
+- `upload_voucher_file_from_gmail` downloads a Gmail attachment by `messageId` and `attachmentId` using Google Workspace domain-wide delegation, then uploads it to sevDesk.
+
+`create_voucher_with_attachments` combines upload and voucher creation in one call. It currently accepts exactly one attachment because the verified sevDesk factory flow accepts a single `filename` token.
+
+URL uploads allow HTTPS only, reject private/internal resolved addresses, follow up to three redirects, and enforce the attachment size and MIME allowlist. Gmail uploads require the service account OAuth client to be authorized in Google Workspace Admin with the `https://www.googleapis.com/auth/gmail.readonly` scope.
 
 ## Security Notes
 

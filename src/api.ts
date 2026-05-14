@@ -224,24 +224,29 @@ export interface VoucherFileUploadResponse {
   mimeType?: string;
   originMimeType?: string;
   contentHash?: string;
+  originalFileName?: string;
+  size?: number;
+  sha256?: string;
 }
 
 /**
- * Upload file to sevdesk API (multipart/form-data)
+ * Upload binary file content to sevdesk API (multipart/form-data)
  * Used for attaching receipts/documents to vouchers
  */
-export async function sevdeskUploadFile(
+export async function sevdeskUploadFileBytes(
   endpoint: string,
-  fileContent: string, // base64 encoded
-  fileName: string
+  fileContent: Buffer,
+  fileName: string,
+  mimeType?: string
 ): Promise<VoucherFileUploadResponse> {
   const url = `${getBaseUrl()}${endpoint}`;
 
-  // Decode base64 to binary
-  const binaryData = Buffer.from(fileContent, "base64");
-
   // Create a Blob from the binary data
-  const blob = new Blob([binaryData]);
+  const arrayBuffer = fileContent.buffer.slice(
+    fileContent.byteOffset,
+    fileContent.byteOffset + fileContent.byteLength
+  ) as ArrayBuffer;
+  const blob = new Blob([arrayBuffer], mimeType ? { type: mimeType } : undefined);
 
   // Create FormData and append the file
   const formData = new FormData();
@@ -265,4 +270,16 @@ export async function sevdeskUploadFile(
 
   const data = await response.json() as { objects: VoucherFileUploadResponse };
   return data.objects;
+}
+
+/**
+ * Upload base64-encoded file content to sevdesk API (multipart/form-data)
+ * Used for attaching receipts/documents to vouchers
+ */
+export async function sevdeskUploadFile(
+  endpoint: string,
+  fileContent: string,
+  fileName: string
+): Promise<VoucherFileUploadResponse> {
+  return sevdeskUploadFileBytes(endpoint, Buffer.from(fileContent, "base64"), fileName);
 }

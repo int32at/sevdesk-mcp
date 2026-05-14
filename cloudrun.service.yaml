@@ -29,6 +29,10 @@ spec:
               value: 0.0.0.0
             - name: MCP_CORS_ORIGIN
               value: "*"
+            - name: GOOGLE_WORKSPACE_SUBJECT
+              value: admin@andreas-scharf.at
+            - name: GOOGLE_GMAIL_SCOPES
+              value: https://www.googleapis.com/auth/gmail.readonly
             - name: SEVDESK_API_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -38,6 +42,11 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: sevdesk-mcp-auth-token
+                  key: latest
+            - name: GOOGLE_SERVICE_ACCOUNT_KEY_JSON
+              valueFrom:
+                secretKeyRef:
+                  name: gmail-service-account-key
                   key: latest
           startupProbe:
             httpGet:

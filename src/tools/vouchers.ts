@@ -4,8 +4,16 @@
  */
 
 import { z } from "zod";
-import { sevdeskFetch, sevdeskPost, sevdeskPut, sevdeskDelete, sevdeskUploadFile, buildQueryString, SevdeskApiResponse, SevdeskSingleResponse, extractSingleObject, VoucherFileUploadResponse } from "../api.js";
+import { sevdeskFetch, sevdeskPost, sevdeskPut, sevdeskDelete, buildQueryString, SevdeskApiResponse, SevdeskSingleResponse, extractSingleObject, VoucherFileUploadResponse } from "../api.js";
 import type { Voucher, VoucherPos } from "../types.js";
+import {
+  uploadVoucherAttachmentFromBase64,
+  uploadVoucherAttachmentFromGmail,
+  uploadVoucherAttachmentFromSource,
+  uploadVoucherAttachmentFromUrl,
+  type AttachmentSourceInput,
+  type AttachmentUploadResult,
+} from "./voucher-attachments.js";
 
 /**
  * List vouchers schema
@@ -183,12 +191,66 @@ const voucherPositionSchema = z.object({
   isAsset: z.boolean().optional().describe("Whether this is an asset"),
 });
 
+const attachmentMimeTypeSchema = z.enum(["application/pdf", "image/jpeg", "image/png"]);
+
+const base64AttachmentSourceSchema = z.object({
+  source: z.literal("base64"),
+  fileContent: z.string().describe("Base64-encoded file content (PDF, JPG, PNG)"),
+  fileName: z.string().describe("Original filename with extension"),
+  mimeType: attachmentMimeTypeSchema.optional().describe("Expected MIME type"),
+  expectedSize: z.number().int().positive().optional().describe("Expected file size in bytes"),
+});
+
+const urlAttachmentSourceSchema = z.object({
+  source: z.literal("url"),
+  sourceUrl: z.string().url().describe("HTTPS URL for the source PDF/JPG/PNG"),
+  fileName: z.string().optional().describe("Target filename for sevdesk; defaults to the URL filename"),
+  expectedMimeType: attachmentMimeTypeSchema.optional().describe("Expected MIME type"),
+  expectedSize: z.number().int().positive().optional().describe("Expected file size in bytes"),
+});
+
+const gmailAttachmentSourceSchema = z.object({
+  source: z.literal("gmail"),
+  messageId: z.string().describe("Gmail message ID from Notion Mail MCP viewThreadContent"),
+  attachmentId: z.string().describe("Gmail attachment ID from the matching message"),
+  fileName: z.string().optional().describe("Original attachment filename"),
+  mimeType: attachmentMimeTypeSchema.optional().describe("Expected MIME type from Gmail attachment metadata"),
+  expectedSize: z.number().int().positive().optional().describe("Expected attachment size in bytes from Gmail metadata"),
+});
+
+const voucherAttachmentSourceSchema = z.discriminatedUnion("source", [
+  base64AttachmentSourceSchema,
+  urlAttachmentSourceSchema,
+  gmailAttachmentSourceSchema,
+]);
+
 /**
  * Upload voucher file schema
  */
 export const uploadVoucherFileSchema = {
   fileContent: z.string().describe("Base64-encoded file content (PDF, JPG, PNG)"),
   fileName: z.string().describe("Original filename with extension (e.g., receipt.pdf, invoice.jpg)"),
+};
+
+/**
+ * Upload voucher file from URL schema
+ */
+export const uploadVoucherFileFromUrlSchema = {
+  sourceUrl: z.string().url().describe("HTTPS URL for the source PDF/JPG/PNG"),
+  fileName: z.string().optional().describe("Target filename for sevdesk; defaults to the URL filename"),
+  expectedMimeType: attachmentMimeTypeSchema.optional().describe("Expected MIME type"),
+  expectedSize: z.number().int().positive().optional().describe("Expected file size in bytes"),
+};
+
+/**
+ * Upload voucher file from Gmail schema
+ */
+export const uploadVoucherFileFromGmailSchema = {
+  messageId: z.string().describe("Gmail message ID from Notion Mail MCP viewThreadContent"),
+  attachmentId: z.string().describe("Gmail attachment ID from the matching message"),
+  fileName: z.string().optional().describe("Original attachment filename"),
+  mimeType: attachmentMimeTypeSchema.optional().describe("Expected MIME type from Gmail attachment metadata"),
+  expectedSize: z.number().int().positive().optional().describe("Expected attachment size in bytes from Gmail metadata"),
 };
 
 /**
@@ -207,6 +269,24 @@ export const createVoucherSchema = {
   voucherType: z.string().optional().describe("Voucher type: VOU (voucher), TA (travel expense)"),
   filename: z.string().optional().describe("Filename from upload_voucher_file to attach document"),
   costCentreId: z.string().optional().describe("Cost centre ID to assign voucher to a specific location (e.g. restaurant branch)"),
+};
+
+/**
+ * Create voucher with attachment schema
+ */
+export const createVoucherWithAttachmentsSchema = {
+  voucherDate: z.string().describe("Voucher date (YYYY-MM-DD)"),
+  creditDebit: z.string().describe("Type: 'C' for credit (income), 'D' for debit (expense)"),
+  positions: z.array(voucherPositionSchema).describe("Voucher line items"),
+  supplierId: z.string().optional().describe("Supplier contact ID"),
+  description: z.string().optional().describe("Voucher description"),
+  paymentDeadline: z.string().optional().describe("Payment deadline (YYYY-MM-DD)"),
+  currency: z.string().optional().describe("Currency code (default: EUR)"),
+  taxType: z.string().optional().describe("Tax type: default, eu, noteu, custom, ss (v1.0 — use taxRule for v2.0 accounts)"),
+  taxRule: z.number().optional().describe("Tax rule for v2.0 accounts: 1=taxable (default for Regelbesteuerer), 2=EU intra-community, 3=reverse charge §13b, 11=Kleinunternehmer §19, 17=not taxable inland"),
+  voucherType: z.string().optional().describe("Voucher type: VOU (voucher), TA (travel expense)"),
+  costCentreId: z.string().optional().describe("Cost centre ID to assign voucher to a specific location (e.g. restaurant branch)"),
+  attachments: z.array(voucherAttachmentSourceSchema).min(1).max(1).describe("Exactly one source document to upload and attach to the voucher"),
 };
 
 /**
@@ -299,7 +379,32 @@ export async function uploadVoucherFile(params: {
   fileContent: string;
   fileName: string;
 }): Promise<VoucherFileUploadResponse> {
-  return sevdeskUploadFile("/Voucher/Factory/uploadTempFile", params.fileContent, params.fileName);
+  return uploadVoucherAttachmentFromBase64(params);
+}
+
+/**
+ * Upload a voucher file from an HTTPS URL
+ */
+export async function uploadVoucherFileFromUrl(params: {
+  sourceUrl: string;
+  fileName?: string;
+  expectedMimeType?: string;
+  expectedSize?: number;
+}): Promise<AttachmentUploadResult> {
+  return uploadVoucherAttachmentFromUrl(params);
+}
+
+/**
+ * Upload a voucher file from Gmail using configured Workspace delegation
+ */
+export async function uploadVoucherFileFromGmail(params: {
+  messageId: string;
+  attachmentId: string;
+  fileName?: string;
+  mimeType?: string;
+  expectedSize?: number;
+}): Promise<AttachmentUploadResult> {
+  return uploadVoucherAttachmentFromGmail(params);
 }
 
 /**
@@ -310,9 +415,12 @@ export function formatUploadResult(result: VoucherFileUploadResponse): string {
     "File uploaded successfully:",
     `Filename: ${result.filename}`,
   ];
+  if (result.originalFileName) lines.push(`Original Filename: ${result.originalFileName}`);
+  if (result.size !== undefined) lines.push(`Size: ${result.size} bytes`);
   if (result.pages !== undefined) lines.push(`Pages: ${result.pages}`);
   if (result.mimeType) lines.push(`MIME Type: ${result.mimeType}`);
   if (result.originMimeType) lines.push(`Original MIME Type: ${result.originMimeType}`);
+  if (result.sha256) lines.push(`SHA-256: ${result.sha256}`);
   lines.push("");
   lines.push("Use this filename when creating a voucher to attach this document.");
   return lines.join("\n");
@@ -391,6 +499,72 @@ export async function createVoucher(params: {
 
   const response = await sevdeskPost<{ objects: { voucher: Voucher } }>("/Voucher/Factory/saveVoucher", body);
   return response.objects.voucher;
+}
+
+/**
+ * Create a new voucher with one source attachment
+ */
+export async function createVoucherWithAttachments(params: {
+  voucherDate: string;
+  creditDebit: string;
+  positions: Array<{
+    sum: number;
+    taxRate: number;
+    accountingTypeId: number;
+    net?: boolean;
+    comment?: string;
+    isAsset?: boolean;
+  }>;
+  supplierId?: string;
+  description?: string;
+  paymentDeadline?: string;
+  currency?: string;
+  taxType?: string;
+  taxRule?: number;
+  voucherType?: string;
+  costCentreId?: string;
+  attachments: AttachmentSourceInput[];
+}): Promise<{ voucher: Voucher; attachment: AttachmentUploadResult }> {
+  if (params.attachments.length !== 1) {
+    throw new Error("create_voucher_with_attachments currently supports exactly one attachment");
+  }
+
+  const attachment = await uploadVoucherAttachmentFromSource(params.attachments[0]);
+  const voucher = await createVoucher({
+    voucherDate: params.voucherDate,
+    creditDebit: params.creditDebit,
+    positions: params.positions,
+    supplierId: params.supplierId,
+    description: params.description,
+    paymentDeadline: params.paymentDeadline,
+    currency: params.currency,
+    taxType: params.taxType,
+    taxRule: params.taxRule,
+    voucherType: params.voucherType,
+    costCentreId: params.costCentreId,
+    filename: attachment.filename,
+  });
+
+  return { voucher, attachment };
+}
+
+/**
+ * Format create voucher with attachment result
+ */
+export function formatVoucherWithAttachmentsResult(result: {
+  voucher: Voucher;
+  attachment: AttachmentUploadResult;
+}): string {
+  return [
+    formatVoucherResult(result.voucher, "created"),
+    "",
+    "Attached source document:",
+    `Filename: ${result.attachment.filename}`,
+    `Original Filename: ${result.attachment.originalFileName}`,
+    `MIME Type: ${result.attachment.mimeType}`,
+    `Size: ${result.attachment.size} bytes`,
+    `SHA-256: ${result.attachment.sha256}`,
+  ].join("\n");
 }
 
 /**
