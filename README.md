@@ -115,8 +115,8 @@ This repository includes [cloudrun.service.yaml](cloudrun.service.yaml) as a Clo
 Set deployment variables:
 
 ```bash
-export PROJECT_ID=your-gcp-project
-export REGION=europe-west1
+export PROJECT_ID=sevdesk-496310
+export REGION=europe-west3
 export REPOSITORY=sevdesk-containers
 export SERVICE=sevdesk-mcp
 export IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/$REPOSITORY/$SERVICE:latest"
@@ -161,10 +161,9 @@ gcloud run deploy "$SERVICE" \
    --set-secrets SEVDESK_API_TOKEN=sevdesk-api-token:latest,MCP_AUTH_TOKEN=sevdesk-mcp-auth-token:latest
 ```
 
-Or replace the placeholder image in [cloudrun.service.yaml](cloudrun.service.yaml) and deploy the service template:
+Or deploy the checked-in Cloud Run service template:
 
 ```bash
-sed -i '' "s|REGION-docker.pkg.dev/PROJECT_ID/REPOSITORY/sevdesk-mcp:latest|$IMAGE|" cloudrun.service.yaml
 gcloud run services replace cloudrun.service.yaml --region "$REGION"
 ```
 

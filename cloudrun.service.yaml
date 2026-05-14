@@ -16,7 +16,7 @@ spec:
       containerConcurrency: 80
       timeoutSeconds: 300
       containers:
-        - image: REGION-docker.pkg.dev/PROJECT_ID/REPOSITORY/sevdesk-mcp:latest
+        - image: europe-west3-docker.pkg.dev/sevdesk-496310/sevdesk-containers/sevdesk-mcp:latest
           ports:
             - name: http1
               containerPort: 8080
