@@ -1,7 +1,7 @@
 {
   "name": "sevdesk-mcp",
   "version": "1.0.0",
-  "description": "MCP server for sevDesk with stdio and Render-ready HTTP transports",
+  "description": "Container-ready MCP server for sevDesk with stdio and Streamable HTTP transports",
   "type": "module",
   "main": "build/index.js",
   "bin": {
@@ -16,6 +16,9 @@
     "dev": "tsx src/index.ts",
     "dev:http": "TRANSPORT=http tsx src/index.ts",
     "start": "node build/index.js",
+    "start:http": "TRANSPORT=http node build/index.js",
+    "docker:build": "docker build -t sevdesk-mcp:local .",
+    "docker:run": "docker run --rm -p 8080:8080 --env-file .env -e TRANSPORT=http -e PORT=8080 sevdesk-mcp:local",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -25,7 +28,8 @@
     "mcp",
     "sevdesk",
     "model-context-protocol",
-    "render"
+    "docker",
+    "cloud-run"
   ],
   "author": "",
   "license": "ISC",
