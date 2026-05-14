@@ -80,7 +80,10 @@ import {
   listVouchersSchema,
   getVoucherSchema,
   uploadVoucherFileSchema,
+  uploadVoucherFileFromUrlSchema,
+  uploadVoucherFileFromGmailSchema,
   createVoucherSchema,
+  createVoucherWithAttachmentsSchema,
   updateVoucherSchema,
   deleteVoucherSchema,
   bookVoucherPaymentSchema,
@@ -93,7 +96,10 @@ import {
   listVouchers,
   getVoucher,
   uploadVoucherFile,
+  uploadVoucherFileFromUrl,
+  uploadVoucherFileFromGmail,
   createVoucher,
+  createVoucherWithAttachments,
   updateVoucher,
   deleteVoucher,
   bookVoucherPayment,
@@ -107,6 +113,7 @@ import {
   formatVoucher,
   formatUploadResult,
   formatVoucherResult,
+  formatVoucherWithAttachmentsResult,
   formatVoucherDeleteResult,
   formatVoucherPaymentResult,
   formatEnshrineResult,
@@ -604,12 +611,39 @@ server.tool("upload_voucher_file", "Upload a file (PDF, image) to attach to a vo
   }
 });
 
+server.tool("upload_voucher_file_from_url", "Fetch a PDF/JPG/PNG from an HTTPS URL and upload it for voucher attachment", uploadVoucherFileFromUrlSchema, async (params) => {
+  try {
+    const result = await uploadVoucherFileFromUrl(params);
+    return { content: [{ type: "text", text: formatUploadResult(result) }] };
+  } catch (error) {
+    return handleError(error, "uploading voucher file from URL");
+  }
+});
+
+server.tool("upload_voucher_file_from_gmail", "Fetch a Gmail PDF/JPG/PNG attachment using configured Google Workspace delegation and upload it for voucher attachment", uploadVoucherFileFromGmailSchema, async (params) => {
+  try {
+    const result = await uploadVoucherFileFromGmail(params);
+    return { content: [{ type: "text", text: formatUploadResult(result) }] };
+  } catch (error) {
+    return handleError(error, "uploading voucher file from Gmail");
+  }
+});
+
 server.tool("create_voucher", "Create a new expense voucher in sevdesk", createVoucherSchema, async (params) => {
   try {
     const voucher = await createVoucher(params);
     return { content: [{ type: "text", text: formatVoucherResult(voucher, "created") }] };
   } catch (error) {
     return handleError(error, "creating voucher");
+  }
+});
+
+server.tool("create_voucher_with_attachments", "Create a draft voucher after uploading and attaching one source document", createVoucherWithAttachmentsSchema, async (params) => {
+  try {
+    const result = await createVoucherWithAttachments(params);
+    return { content: [{ type: "text", text: formatVoucherWithAttachmentsResult(result) }] };
+  } catch (error) {
+    return handleError(error, "creating voucher with attachment");
   }
 });
 
